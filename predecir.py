@@ -4,9 +4,9 @@ import glob
 import math
 import difflib
 import csv
+import urllib.parse
 from datetime import datetime
 
-# Diccionario de alias comunes -> nombre exacto en bases de datos
 ALIAS_EQUIPOS = {
     "psg": "Paris SG",
     "paris saint germain": "Paris SG",
@@ -85,24 +85,20 @@ def buscar_equipo(nombre_buscado, lista_equipos):
     nombre_limpio = nombre_buscado.strip()
     clave_alias = nombre_limpio.lower()
 
-    # 1. Revisar alias conocidos primero
     if clave_alias in ALIAS_EQUIPOS:
         objetivo = ALIAS_EQUIPOS[clave_alias]
         for eq in lista_equipos:
             if eq.lower() == objetivo.lower():
                 return eq
 
-    # 2. Coincidencia exacta sin importar mayúsculas
     for eq in lista_equipos:
         if eq.lower() == clave_alias:
             return eq
 
-    # 3. Coincidencia aproximada estricta (evita mezclar países distintos)
     coincidencias = difflib.get_close_matches(nombre_limpio, lista_equipos, n=1, cutoff=0.72)
     if coincidencias:
         return coincidencias[0]
 
-    # 4. Subcadena segura (solo si tiene al menos 6 caracteres para evitar falsos cruces)
     if len(clave_alias) >= 6:
         for eq in lista_equipos:
             if clave_alias in eq.lower() or eq.lower() in clave_alias:
@@ -139,6 +135,10 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
     local = buscar_equipo(eq_local_raw, equipos_unicos)
     visita = buscar_equipo(eq_visita_raw, equipos_unicos)
 
+    nombre_mostrar = f"{local or eq_local_raw} vs {visita or eq_visita_raw}"
+    consulta_web = urllib.parse.quote(f"{nombre_mostrar} sofascore lineups injuries referee")
+    url_contexto = f"https://www.google.com/search?q={consulta_web}"
+
     if not local or not visita:
         faltante = []
         if not local:
@@ -146,12 +146,13 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
         if not visita:
             faltante.append(eq_visita_raw)
         return {
-            "partido": f"{eq_local_raw} vs {eq_visita_raw}",
+            "partido": nombre_mostrar,
             "perfil": f"Sin datos de: {', '.join(faltante)}",
             "sug_1x2": "No disponible",
             "goles": "-",
             "corners": "-",
             "tarjetas": "-",
+            "url_contexto": url_contexto,
             "prob_max": 0.0,
             "pick_combinada": None,
         }
@@ -244,12 +245,13 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
         mejor_pick = f"{local} vs {visita} -> {pick_goles} ({prob_goles*100:.0f}%)"
 
     return {
-        "partido": f"{local} vs {visita}",
+        "partido": nombre_mostrar,
         "perfil": perfil,
         "sug_1x2": sug_1x2,
         "goles": sug_goles,
         "corners": sug_corners,
         "tarjetas": sug_amarillas,
+        "url_contexto": url_contexto,
         "prob_max": mejor_prob,
         "pick_combinada": mejor_pick,
     }
@@ -267,6 +269,7 @@ def generar_html(resultados, combinada):
             <td>{r['goles']}</td>
             <td>{r['corners']}</td>
             <td>{r['tarjetas']}</td>
+            <td><a class="btn" href="{r['url_contexto']}" target="_blank" rel="noopener">Ver Bajas / Árbitro</a></td>
         </tr>"""
 
     items_comb = "".join(f"<li>{c}</li>" for c in combinada) if combinada else "<li>Agrega al menos 2 partidos válidos.</li>"
@@ -281,11 +284,13 @@ def generar_html(resultados, combinada):
     h1 {{ color: #38bdf8; margin-bottom: 4px; }}
     .sub {{ color: #94a3b8; font-size: 14px; margin-bottom: 20px; }}
     table {{ width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 8px; overflow: hidden; }}
-    th, td {{ padding: 12px 14px; text-align: left; border-bottom: 1px solid #334155; }}
-    th {{ background: #0284c7; color: #ffffff; font-size: 14px; }}
+    th, td {{ padding: 11px 12px; text-align: left; border-bottom: 1px solid #334155; font-size: 14px; }}
+    th {{ background: #0284c7; color: #ffffff; }}
     tr:hover {{ background: #263349; }}
     .highlight {{ color: #4ade80; font-weight: bold; }}
     .warning {{ color: #fbbf24; font-weight: bold; }}
+    .btn {{ display: inline-block; padding: 6px 10px; background: #38bdf8; color: #0f172a; text-decoration: none; border-radius: 5px; font-weight: bold; font-size: 12px; }}
+    .btn:hover {{ background: #7dd3fc; }}
     .box {{ margin-top: 24px; background: #1e293b; padding: 16px 20px; border-left: 4px solid #4ade80; border-radius: 6px; }}
     .box h2 {{ margin-top: 0; color: #4ade80; font-size: 18px; }}
     li {{ margin-bottom: 6px; }}
@@ -303,6 +308,7 @@ def generar_html(resultados, combinada):
                 <th>Goles</th>
                 <th>Córners</th>
                 <th>Tarjetas</th>
+                <th>Contexto Previo</th>
             </tr>
         </thead>
         <tbody>{filas_html}
@@ -343,7 +349,7 @@ def main():
     combinada = [r["pick_combinada"] for r in validos[:4]]
 
     generar_html(resultados, combinada)
-    print("\n[OK] Reporte actualizado en reporte.html\n")
+    print("\n[OK] Reporte actualizado con boton de bajas/arbitro en reporte.html\n")
 
 if __name__ == "__main__":
     main()
