@@ -1,0 +1,321 @@
+import sys
+import os
+import glob
+import math
+import difflib
+import csv
+from datetime import datetime
+
+def parse_float(val):
+    if val is None:
+        return None
+    s = str(val).strip()
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+def parse_int(val):
+    if val is None:
+        return None
+    s = str(val).strip()
+    try:
+        return int(float(s))
+    except ValueError:
+        return None
+
+def cargar_datos():
+    archivos = glob.glob("data/*.csv")
+    if not archivos:
+        print("No hay datos en data/. Ejecuta primero: python actualizar.py")
+        sys.exit(1)
+    partidos = []
+    for f in archivos:
+        liga = os.path.basename(f).replace(".csv", "")
+        try:
+            with open(f, mode="r", encoding="utf-8-sig", errors="ignore") as file:
+                reader = csv.DictReader(file)
+                for row in reader:
+                    # Soporta formatos estándar (HomeTeam/AwayTeam), extra (Home/Away) y GitHub (home_team/away_team)
+                    ht = (row.get("HomeTeam") or row.get("Home") or row.get("home_team") or "").strip()
+                    at = (row.get("AwayTeam") or row.get("Away") or row.get("away_team") or "").strip()
+                    hg = parse_int(row.get("FTHG") if row.get("FTHG") is not None else (row.get("HG") if row.get("HG") is not None else row.get("home_goals")))
+                    ag = parse_int(row.get("FTAG") if row.get("FTAG") is not None else (row.get("AG") if row.get("AG") is not None else row.get("away_goals")))
+                    if ht and at and hg is not None and ag is not None:
+                        partidos.append({
+                            "Liga": liga,
+                            "HomeTeam": ht,
+                            "AwayTeam": at,
+                            "FTHG": hg,
+                            "FTAG": ag,
+                            "HC": parse_float(row.get("HC") or row.get("home_corners")),
+                            "AC": parse_float(row.get("AC") or row.get("away_corners")),
+                            "HY": parse_float(row.get("HY") or row.get("home_yellow")),
+                            "AY": parse_float(row.get("AY") or row.get("away_yellow")),
+                        })
+        except Exception:
+            continue
+    return partidos
+
+def buscar_equipo(nombre_buscado, lista_equipos):
+    nombre_limpio = nombre_buscado.strip()
+    for eq in lista_equipos:
+        if eq.lower() == nombre_limpio.lower():
+            return eq
+    coincidencias = difflib.get_close_matches(nombre_limpio, lista_equipos, n=1, cutoff=0.45)
+    if coincidencias:
+        return coincidencias[0]
+    for eq in lista_equipos:
+        if nombre_limpio.lower() in eq.lower():
+            return eq
+    return None
+
+def promedio(valores, defecto):
+    validos = [v for v in valores if v is not None]
+    return sum(validos) / len(validos) if validos else defecto
+
+def metricas_equipo(datos, equipo, es_local=True, n=8):
+    if es_local:
+        sub = [p for p in datos if p["HomeTeam"] == equipo][-n:]
+        gf = promedio([p["FTHG"] for p in sub], 1.35)
+        gc = promedio([p["FTAG"] for p in sub], 1.15)
+        cf = promedio([p["HC"] for p in sub], 5.1)
+        cc = promedio([p["AC"] for p in sub], 4.5)
+        am = promedio([p["HY"] for p in sub], 1.9)
+    else:
+        sub = [p for p in datos if p["AwayTeam"] == equipo][-n:]
+        gf = promedio([p["FTAG"] for p in sub], 1.10)
+        gc = promedio([p["FTHG"] for p in sub], 1.40)
+        cf = promedio([p["AC"] for p in sub], 4.4)
+        cc = promedio([p["HC"] for p in sub], 5.2)
+        am = promedio([p["AY"] for p in sub], 2.2)
+    return gf, gc, cf, cc, am
+
+def poisson_prob(k, lam):
+    return (math.exp(-lam) * (lam ** k)) / math.factorial(k)
+
+def predecir_partido(datos, eq_local_raw, eq_visita_raw):
+    equipos_unicos = sorted(set([p["HomeTeam"] for p in datos] + [p["AwayTeam"] for p in datos]))
+    local = buscar_equipo(eq_local_raw, equipos_unicos)
+    visita = buscar_equipo(eq_visita_raw, equipos_unicos)
+
+    if not local or not visita:
+        return {
+            "partido": f"{eq_local_raw} vs {eq_visita_raw}",
+            "perfil": "Equipo no encontrado",
+            "sug_1x2": "-",
+            "goles": "-",
+            "corners": "-",
+            "tarjetas": "-",
+            "prob_max": 0.0,
+            "pick_combinada": None,
+        }
+
+    gf_l, gc_l, cf_l, cc_l, am_l = metricas_equipo(datos, local, es_local=True)
+    gf_v, gc_v, cf_v, cc_v, am_v = metricas_equipo(datos, visita, es_local=False)
+
+    lam_l = max(0.35, (gf_l * 0.55 + gc_v * 0.45) * 1.06)
+    lam_v = max(0.30, (gf_v * 0.55 + gc_l * 0.45) * 0.94)
+    exp_goles = lam_l + lam_v
+
+    p_home, p_draw, p_away = 0.0, 0.0, 0.0
+    p_over15, p_over25 = 0.0, 0.0
+    for i in range(9):
+        for j in range(9):
+            p = poisson_prob(i, lam_l) * poisson_prob(j, lam_v)
+            if i > j:
+                p_home += p
+            elif i == j:
+                p_draw += p
+            else:
+                p_away += p
+            if (i + j) >= 2:
+                p_over15 += p
+            if (i + j) >= 3:
+                p_over25 += p
+
+    # Sugerencia moderada 1X2 / Doble oportunidad
+    if p_home >= 0.62:
+        sug_1x2 = f"Gana {local} ({p_home*100:.0f}%)"
+        prob_1x2 = p_home
+        pick_1x2 = f"{local} gana"
+    elif p_away >= 0.60:
+        sug_1x2 = f"Gana {visita} ({p_away*100:.0f}%)"
+        prob_1x2 = p_away
+        pick_1x2 = f"{visita} gana"
+    elif (p_home + p_draw) >= (p_away + p_draw):
+        prob_1x2 = p_home + p_draw
+        sug_1x2 = f"1X {local} ({prob_1x2*100:.0f}%)"
+        pick_1x2 = f"1X ({local} o Empate)"
+    else:
+        prob_1x2 = p_away + p_draw
+        sug_1x2 = f"X2 {visita} ({prob_1x2*100:.0f}%)"
+        pick_1x2 = f"X2 (Empate o {visita})"
+
+    # Línea de goles moderada
+    if exp_goles >= 2.85:
+        sug_goles = f"+2.5 goles ({exp_goles:.1f})"
+        prob_goles = p_over25
+        pick_goles = "Más de 2.5 goles"
+    elif exp_goles >= 2.15:
+        sug_goles = f"+1.5 goles ({exp_goles:.1f})"
+        prob_goles = p_over15
+        pick_goles = "Más de 1.5 goles"
+    else:
+        sug_goles = f"-3.5 goles ({exp_goles:.1f})"
+        prob_goles = 1.0 - (p_over25 * 0.55)
+        pick_goles = "Menos de 3.5 goles"
+
+    # Córners
+    exp_corners = ((cf_l + cc_v) / 2.0) + ((cf_v + cc_l) / 2.0)
+    if exp_corners >= 10.2:
+        sug_corners = f"+8.5 córners ({exp_corners:.1f})"
+    elif exp_corners >= 8.8:
+        sug_corners = f"+7.5 córners ({exp_corners:.1f})"
+    else:
+        sug_corners = f"+6.5 córners ({exp_corners:.1f})"
+
+    # Tarjetas amarillas
+    exp_amarillas = am_l + am_v
+    if exp_amarillas >= 4.4:
+        sug_amarillas = f"+3.5 tarjetas ({exp_amarillas:.1f})"
+    elif exp_amarillas >= 3.3:
+        sug_amarillas = f"+2.5 tarjetas ({exp_amarillas:.1f})"
+    else:
+        sug_amarillas = f"-4.5 tarjetas ({exp_amarillas:.1f})"
+
+    # Perfil
+    if exp_goles >= 2.85 and exp_corners >= 9.5:
+        perfil = "Ofensivo / Ritmo alto"
+    elif exp_amarillas >= 4.4:
+        perfil = "Friccionado / Cortado"
+    elif p_home >= 0.60:
+        perfil = "Dominio local"
+    elif p_away >= 0.58:
+        perfil = "Dominio visitante"
+    else:
+        perfil = "Equilibrado / Táctico"
+
+    # Selección más sólida del partido para la combinada
+    if prob_1x2 >= prob_goles:
+        mejor_prob = prob_1x2
+        mejor_pick = f"{local} vs {visita} -> {pick_1x2} ({prob_1x2*100:.0f}%)"
+    else:
+        mejor_prob = prob_goles
+        mejor_pick = f"{local} vs {visita} -> {pick_goles} ({prob_goles*100:.0f}%)"
+
+    return {
+        "partido": f"{local} vs {visita}",
+        "perfil": perfil,
+        "sug_1x2": sug_1x2,
+        "goles": sug_goles,
+        "corners": sug_corners,
+        "tarjetas": sug_amarillas,
+        "prob_max": mejor_prob,
+        "pick_combinada": mejor_pick,
+    }
+
+def generar_html(resultados, combinada):
+    fecha = datetime.now().strftime("%d/%m/%Y %H:%M")
+    filas_html = ""
+    for r in resultados:
+        filas_html += f"""
+        <tr>
+            <td><strong>{r['partido']}</strong></td>
+            <td>{r['perfil']}</td>
+            <td class="highlight">{r['sug_1x2']}</td>
+            <td>{r['goles']}</td>
+            <td>{r['corners']}</td>
+            <td>{r['tarjetas']}</td>
+        </tr>"""
+
+    items_comb = "".join(f"<li>{c}</li>" for c in combinada) if combinada else "<li>Agrega al menos 2 partidos válidos.</li>"
+
+    html = f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Pronósticos Fútbol - {fecha}</title>
+<style>
+    body {{ font-family: Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 24px; }}
+    h1 {{ color: #38bdf8; margin-bottom: 4px; }}
+    .sub {{ color: #94a3b8; font-size: 14px; margin-bottom: 20px; }}
+    table {{ width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 8px; overflow: hidden; }}
+    th, td {{ padding: 12px 14px; text-align: left; border-bottom: 1px solid #334155; }}
+    th {{ background: #0284c7; color: #ffffff; font-size: 14px; }}
+    tr:hover {{ background: #263349; }}
+    .highlight {{ color: #4ade80; font-weight: bold; }}
+    .box {{ margin-top: 24px; background: #1e293b; padding: 16px 20px; border-left: 4px solid #4ade80; border-radius: 6px; }}
+    .box h2 {{ margin-top: 0; color: #4ade80; font-size: 18px; }}
+    li {{ margin-bottom: 6px; }}
+</style>
+</head>
+<body>
+    <h1>Análisis Estadístico de Jornada</h1>
+    <div class="sub">Generado el {fecha} | Modelo Poisson &amp; Promedios Recientes</div>
+    <table>
+        <thead>
+            <tr>
+                <th>Partido</th>
+                <th>Perfil</th>
+                <th>Sugerencia Moderada</th>
+                <th>Goles</th>
+                <th>Córners</th>
+                <th>Tarjetas</th>
+            </tr>
+        </thead>
+        <tbody>{filas_html}
+        </tbody>
+    </table>
+    <div class="box">
+        <h2>Combinada Moderada Sugerida (Top selecciones por probabilidad)</h2>
+        <ul>{items_comb}</ul>
+    </div>
+</body>
+</html>"""
+    with open("reporte.html", "w", encoding="utf-8") as f:
+        f.write(html)
+
+def main():
+    partidos_raw = []
+    if len(sys.argv) > 1:
+        entrada = " ".join(sys.argv[1:])
+        partidos_raw = [p.strip() for p in entrada.split(";") if p.strip()]
+    elif os.path.exists("partidos.txt"):
+        with open("partidos.txt", "r", encoding="utf-8") as f:
+            partidos_raw = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+    else:
+        print('Uso: python predecir.py "Colo Colo vs U. de Chile; River Plate vs Boca Juniors"')
+        sys.exit(1)
+
+    datos = cargar_datos()
+    resultados = []
+    for item in partidos_raw:
+        sep = " vs " if " vs " in item.lower() else " - "
+        idx = item.lower().find(sep)
+        if idx != -1:
+            eq1 = item[:idx].strip()
+            eq2 = item[idx + len(sep):].strip()
+            resultados.append(predecir_partido(datos, eq1, eq2))
+
+    # Tabla compacta en terminal
+    print("\n" + "=" * 92)
+    print(f"{'PARTIDO':<26} | {'SUGERENCIA':<24} | {'GOLES':<17} | {'CÓRNERS':<18}")
+    print("=" * 92)
+    for r in resultados:
+        print(f"{r['partido'][:26]:<26} | {r['sug_1x2'][:24]:<24} | {r['goles'][:17]:<17} | {r['corners'][:18]:<18}")
+    print("=" * 92)
+
+    # Combinada moderada (top 4)
+    validos = sorted([r for r in resultados if r["pick_combinada"]], key=lambda x: x["prob_max"], reverse=True)
+    combinada = [r["pick_combinada"] for r in validos[:4]]
+
+    print("\nCOMBINADA MODERADA SUGERIDA:")
+    for c in combinada:
+        print(f"  * {c}")
+
+    generar_html(resultados, combinada)
+    print("\n[OK] Reporte completo (con Perfil y Tarjetas) guardado en: reporte.html\n")
+
+if __name__ == "__main__":
+    main()
