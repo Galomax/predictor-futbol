@@ -6,6 +6,31 @@ import difflib
 import csv
 from datetime import datetime
 
+# Diccionario de alias comunes -> nombre exacto en bases de datos
+ALIAS_EQUIPOS = {
+    "psg": "Paris SG",
+    "paris saint germain": "Paris SG",
+    "bayer munchen": "Bayern Munich",
+    "bayern munchen": "Bayern Munich",
+    "sporting cp": "Sp Lisbon",
+    "sporting lisboa": "Sp Lisbon",
+    "man utd": "Man United",
+    "manchester united": "Man United",
+    "manchester city": "Man City",
+    "atletico madrid": "Ath Madrid",
+    "athletic bilbao": "Ath Bilbao",
+    "real betis": "Betis",
+    "real sociedad": "Sociedad",
+    "inter milan": "Inter",
+    "ac milan": "Milan",
+    "wolves": "Wolverhampton",
+    "nottingham forest": "Nott'm Forest",
+    "sheffield utd": "Sheffield United",
+    "u de chile": "Universidad de Chile",
+    "u. de chile": "Universidad de Chile",
+    "catolica": "Universidad Catolica",
+}
+
 def parse_float(val):
     if val is None:
         return None
@@ -27,7 +52,7 @@ def parse_int(val):
 def cargar_datos():
     archivos = glob.glob("data/*.csv")
     if not archivos:
-        print("No hay datos en data/. Ejecuta primero: python actualizar.py")
+        print("No hay datos en data/. Ejecuta primero: python3 actualizar.py")
         sys.exit(1)
     partidos = []
     for f in archivos:
@@ -36,7 +61,6 @@ def cargar_datos():
             with open(f, mode="r", encoding="utf-8-sig", errors="ignore") as file:
                 reader = csv.DictReader(file)
                 for row in reader:
-                    # Soporta formatos estándar (HomeTeam/AwayTeam), extra (Home/Away) y GitHub (home_team/away_team)
                     ht = (row.get("HomeTeam") or row.get("Home") or row.get("home_team") or "").strip()
                     at = (row.get("AwayTeam") or row.get("Away") or row.get("away_team") or "").strip()
                     hg = parse_int(row.get("FTHG") if row.get("FTHG") is not None else (row.get("HG") if row.get("HG") is not None else row.get("home_goals")))
@@ -59,15 +83,31 @@ def cargar_datos():
 
 def buscar_equipo(nombre_buscado, lista_equipos):
     nombre_limpio = nombre_buscado.strip()
+    clave_alias = nombre_limpio.lower()
+
+    # 1. Revisar alias conocidos primero
+    if clave_alias in ALIAS_EQUIPOS:
+        objetivo = ALIAS_EQUIPOS[clave_alias]
+        for eq in lista_equipos:
+            if eq.lower() == objetivo.lower():
+                return eq
+
+    # 2. Coincidencia exacta sin importar mayúsculas
     for eq in lista_equipos:
-        if eq.lower() == nombre_limpio.lower():
+        if eq.lower() == clave_alias:
             return eq
-    coincidencias = difflib.get_close_matches(nombre_limpio, lista_equipos, n=1, cutoff=0.45)
+
+    # 3. Coincidencia aproximada estricta (evita mezclar países distintos)
+    coincidencias = difflib.get_close_matches(nombre_limpio, lista_equipos, n=1, cutoff=0.72)
     if coincidencias:
         return coincidencias[0]
-    for eq in lista_equipos:
-        if nombre_limpio.lower() in eq.lower():
-            return eq
+
+    # 4. Subcadena segura (solo si tiene al menos 6 caracteres para evitar falsos cruces)
+    if len(clave_alias) >= 6:
+        for eq in lista_equipos:
+            if clave_alias in eq.lower() or eq.lower() in clave_alias:
+                return eq
+
     return None
 
 def promedio(valores, defecto):
@@ -100,10 +140,15 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
     visita = buscar_equipo(eq_visita_raw, equipos_unicos)
 
     if not local or not visita:
+        faltante = []
+        if not local:
+            faltante.append(eq_local_raw)
+        if not visita:
+            faltante.append(eq_visita_raw)
         return {
             "partido": f"{eq_local_raw} vs {eq_visita_raw}",
-            "perfil": "Equipo no encontrado",
-            "sug_1x2": "-",
+            "perfil": f"Sin datos de: {', '.join(faltante)}",
+            "sug_1x2": "No disponible",
             "goles": "-",
             "corners": "-",
             "tarjetas": "-",
@@ -134,7 +179,6 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
             if (i + j) >= 3:
                 p_over25 += p
 
-    # Sugerencia moderada 1X2 / Doble oportunidad
     if p_home >= 0.62:
         sug_1x2 = f"Gana {local} ({p_home*100:.0f}%)"
         prob_1x2 = p_home
@@ -152,7 +196,6 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
         sug_1x2 = f"X2 {visita} ({prob_1x2*100:.0f}%)"
         pick_1x2 = f"X2 (Empate o {visita})"
 
-    # Línea de goles moderada
     if exp_goles >= 2.85:
         sug_goles = f"+2.5 goles ({exp_goles:.1f})"
         prob_goles = p_over25
@@ -166,7 +209,6 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
         prob_goles = 1.0 - (p_over25 * 0.55)
         pick_goles = "Menos de 3.5 goles"
 
-    # Córners
     exp_corners = ((cf_l + cc_v) / 2.0) + ((cf_v + cc_l) / 2.0)
     if exp_corners >= 10.2:
         sug_corners = f"+8.5 córners ({exp_corners:.1f})"
@@ -175,7 +217,6 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
     else:
         sug_corners = f"+6.5 córners ({exp_corners:.1f})"
 
-    # Tarjetas amarillas
     exp_amarillas = am_l + am_v
     if exp_amarillas >= 4.4:
         sug_amarillas = f"+3.5 tarjetas ({exp_amarillas:.1f})"
@@ -184,7 +225,6 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
     else:
         sug_amarillas = f"-4.5 tarjetas ({exp_amarillas:.1f})"
 
-    # Perfil
     if exp_goles >= 2.85 and exp_corners >= 9.5:
         perfil = "Ofensivo / Ritmo alto"
     elif exp_amarillas >= 4.4:
@@ -196,7 +236,6 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw):
     else:
         perfil = "Equilibrado / Táctico"
 
-    # Selección más sólida del partido para la combinada
     if prob_1x2 >= prob_goles:
         mejor_prob = prob_1x2
         mejor_pick = f"{local} vs {visita} -> {pick_1x2} ({prob_1x2*100:.0f}%)"
@@ -219,11 +258,12 @@ def generar_html(resultados, combinada):
     fecha = datetime.now().strftime("%d/%m/%Y %H:%M")
     filas_html = ""
     for r in resultados:
+        clase_estado = "warning" if r["sug_1x2"] == "No disponible" else "highlight"
         filas_html += f"""
         <tr>
             <td><strong>{r['partido']}</strong></td>
             <td>{r['perfil']}</td>
-            <td class="highlight">{r['sug_1x2']}</td>
+            <td class="{clase_estado}">{r['sug_1x2']}</td>
             <td>{r['goles']}</td>
             <td>{r['corners']}</td>
             <td>{r['tarjetas']}</td>
@@ -245,6 +285,7 @@ def generar_html(resultados, combinada):
     th {{ background: #0284c7; color: #ffffff; font-size: 14px; }}
     tr:hover {{ background: #263349; }}
     .highlight {{ color: #4ade80; font-weight: bold; }}
+    .warning {{ color: #fbbf24; font-weight: bold; }}
     .box {{ margin-top: 24px; background: #1e293b; padding: 16px 20px; border-left: 4px solid #4ade80; border-radius: 6px; }}
     .box h2 {{ margin-top: 0; color: #4ade80; font-size: 18px; }}
     li {{ margin-bottom: 6px; }}
@@ -285,7 +326,7 @@ def main():
         with open("partidos.txt", "r", encoding="utf-8") as f:
             partidos_raw = [line.strip() for line in f if line.strip() and not line.startswith("#")]
     else:
-        print('Uso: python predecir.py "Colo Colo vs U. de Chile; River Plate vs Boca Juniors"')
+        print('Uso: python3 predecir.py "Colo Colo vs U. de Chile; River Plate vs Boca Juniors"')
         sys.exit(1)
 
     datos = cargar_datos()
@@ -298,24 +339,11 @@ def main():
             eq2 = item[idx + len(sep):].strip()
             resultados.append(predecir_partido(datos, eq1, eq2))
 
-    # Tabla compacta en terminal
-    print("\n" + "=" * 92)
-    print(f"{'PARTIDO':<26} | {'SUGERENCIA':<24} | {'GOLES':<17} | {'CÓRNERS':<18}")
-    print("=" * 92)
-    for r in resultados:
-        print(f"{r['partido'][:26]:<26} | {r['sug_1x2'][:24]:<24} | {r['goles'][:17]:<17} | {r['corners'][:18]:<18}")
-    print("=" * 92)
-
-    # Combinada moderada (top 4)
     validos = sorted([r for r in resultados if r["pick_combinada"]], key=lambda x: x["prob_max"], reverse=True)
     combinada = [r["pick_combinada"] for r in validos[:4]]
 
-    print("\nCOMBINADA MODERADA SUGERIDA:")
-    for c in combinada:
-        print(f"  * {c}")
-
     generar_html(resultados, combinada)
-    print("\n[OK] Reporte completo (con Perfil y Tarjetas) guardado en: reporte.html\n")
+    print("\n[OK] Reporte actualizado en reporte.html\n")
 
 if __name__ == "__main__":
     main()
