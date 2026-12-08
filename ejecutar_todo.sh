@@ -6,7 +6,7 @@ echo " 1. Abriendo partidos.txt en el editor..."
 echo " 2. Escribe tus partidos, guarda (Ctrl+S) y cierra."
 echo "=================================================="
 
-mousepad partidos.txt &
+xed partidos.txt &
 sleep 1
 echo ""
 read -p ">>> Cuando hayas GUARDADO los partidos, presiona ENTER aqui para calcular..."
