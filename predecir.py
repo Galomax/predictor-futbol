@@ -99,7 +99,6 @@ def obtener_contexto_api(api_key):
                 fid = str(item.get("fixture", {}).get("id", ""))
                 team_name = item.get("team", {}).get("name", "")
                 player_name = item.get("player", {}).get("name", "")
-                reason = item.get("player", {}).get("reason", "Baja")
                 if fid and player_name:
                     injuries_map.setdefault(fid, {}).setdefault(team_name, []).append(player_name)
 
@@ -113,7 +112,7 @@ def obtener_contexto_api(api_key):
 
 def buscar_contexto_partido(local, visita, fixtures_map, injuries_map):
     if not fixtures_map:
-        return "Revisa tu API_FOOTBALL_KEY en .env"
+        return "Revisa tu API_FOOTBALL_KEY"
 
     l_low = local.lower()
     v_low = visita.lower()
@@ -132,7 +131,7 @@ def buscar_contexto_partido(local, visita, fixtures_map, injuries_map):
 
     fid = str(mejor_match["fixture_id"])
     arbitro = mejor_match["referee"]
-    lista_bajas = injuries_map.get(fid, [])
+    lista_bajas = injuries_map.get(fid, {})
 
     if lista_bajas:
         partes_bajas = []
@@ -224,6 +223,28 @@ def promedio(valores, defecto):
     validos = [v for v in valores if v is not None]
     return sum(validos) / len(validos) if validos else defecto
 
+def racha_reciente(datos, equipo, n=5):
+    ultimos = [p for p in datos if p["HomeTeam"] == equipo or p["AwayTeam"] == equipo][-n:]
+    if not ultimos:
+        return "Sin historial"
+    secuencia = []
+    for p in ultimos:
+        if p["HomeTeam"] == equipo:
+            if p["FTHG"] > p["FTAG"]:
+                secuencia.append("G")
+            elif p["FTHG"] == p["FTAG"]:
+                secuencia.append("E")
+            else:
+                secuencia.append("P")
+        else:
+            if p["FTAG"] > p["FTHG"]:
+                secuencia.append("G")
+            elif p["FTAG"] == p["FTHG"]:
+                secuencia.append("E")
+            else:
+                secuencia.append("P")
+    return "-".join(secuencia)
+
 def metricas_equipo(datos, equipo, es_local=True, n=8):
     if es_local:
         sub = [p for p in datos if p["HomeTeam"] == equipo][-n:]
@@ -261,10 +282,16 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_
         return {
             "partido": nombre_mostrar,
             "perfil": f"Sin datos de: {', '.join(faltante)}",
+            "confianza": "-",
             "sug_1x2": "No disponible",
             "goles": "-",
+            "goles_sub": "",
+            "btts": "-",
             "corners": "-",
+            "corners_sub": "",
             "tarjetas": "-",
+            "tarjetas_sub": "",
+            "racha": "-",
             "contexto": contexto_html,
             "prob_max": 0.0,
             "pick_combinada": None,
@@ -278,7 +305,7 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_
     exp_goles = lam_l + lam_v
 
     p_home, p_draw, p_away = 0.0, 0.0, 0.0
-    p_over15, p_over25 = 0.0, 0.0
+    p_over15, p_over25, p_btts = 0.0, 0.0, 0.0
     for i in range(9):
         for j in range(9):
             p = poisson_prob(i, lam_l) * poisson_prob(j, lam_v)
@@ -292,6 +319,8 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_
                 p_over15 += p
             if (i + j) >= 3:
                 p_over25 += p
+            if i >= 1 and j >= 1:
+                p_btts += p
 
     if p_home >= 0.62:
         sug_1x2 = f"Gana {local} ({p_home*100:.0f}%)"
@@ -311,33 +340,38 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_
         pick_1x2 = f"X2 (Empate o {visita})"
 
     if exp_goles >= 2.85:
-        sug_goles = f"+2.5 goles ({exp_goles:.1f})"
+        sug_goles = "+2.5 goles"
         prob_goles = p_over25
         pick_goles = "Más de 2.5 goles"
     elif exp_goles >= 2.15:
-        sug_goles = f"+1.5 goles ({exp_goles:.1f})"
+        sug_goles = "+1.5 goles"
         prob_goles = p_over15
         pick_goles = "Más de 1.5 goles"
     else:
-        sug_goles = f"-3.5 goles ({exp_goles:.1f})"
+        sug_goles = "-3.5 goles"
         prob_goles = 1.0 - (p_over25 * 0.55)
         pick_goles = "Menos de 3.5 goles"
+    goles_sub = f"Prom. esperado: {exp_goles:.1f}"
+
+    btts_txt = f"Sí ({p_btts*100:.0f}%)" if p_btts >= 0.54 else f"No ({(1-p_btts)*100:.0f}%)"
 
     exp_corners = ((cf_l + cc_v) / 2.0) + ((cf_v + cc_l) / 2.0)
     if exp_corners >= 10.2:
-        sug_corners = f"+8.5 córners ({exp_corners:.1f})"
+        sug_corners = "+8.5 córners"
     elif exp_corners >= 8.8:
-        sug_corners = f"+7.5 córners ({exp_corners:.1f})"
+        sug_corners = "+7.5 córners"
     else:
-        sug_corners = f"+6.5 córners ({exp_corners:.1f})"
+        sug_corners = "+6.5 córners"
+    corners_sub = f"Prom. esperado: {exp_corners:.1f}"
 
     exp_amarillas = am_l + am_v
     if exp_amarillas >= 4.4:
-        sug_amarillas = f"+3.5 tarjetas ({exp_amarillas:.1f})"
+        sug_amarillas = "+3.5 tarjetas"
     elif exp_amarillas >= 3.3:
-        sug_amarillas = f"+2.5 tarjetas ({exp_amarillas:.1f})"
+        sug_amarillas = "+2.5 tarjetas"
     else:
-        sug_amarillas = f"-4.5 tarjetas ({exp_amarillas:.1f})"
+        sug_amarillas = "-4.5 tarjetas"
+    tarjetas_sub = f"Prom. esperado: {exp_amarillas:.1f}"
 
     if exp_goles >= 2.85 and exp_corners >= 9.5:
         perfil = "Ofensivo / Ritmo alto"
@@ -357,13 +391,30 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_
         mejor_prob = prob_goles
         mejor_pick = f"{local} vs {visita} -> {pick_goles} ({prob_goles*100:.0f}%)"
 
+    if mejor_prob >= 0.76:
+        confianza = "Alta"
+    elif mejor_prob >= 0.66:
+        confianza = "Media"
+    else:
+        confianza = "Ajustada"
+
+    racha_l = racha_reciente(datos, local, 5)
+    racha_v = racha_reciente(datos, visita, 5)
+    racha_txt = f"{local}: {racha_l} | {visita}: {racha_v}"
+
     return {
         "partido": nombre_mostrar,
         "perfil": perfil,
+        "confianza": confianza,
         "sug_1x2": sug_1x2,
         "goles": sug_goles,
+        "goles_sub": goles_sub,
+        "btts": btts_txt,
         "corners": sug_corners,
+        "corners_sub": corners_sub,
         "tarjetas": sug_amarillas,
+        "tarjetas_sub": tarjetas_sub,
+        "racha": racha_txt,
         "contexto": contexto_html,
         "prob_max": mejor_prob,
         "pick_combinada": mejor_pick,
@@ -376,12 +427,12 @@ def generar_html(resultados, combinada):
         clase_estado = "warning" if r["sug_1x2"] == "No disponible" else "highlight"
         filas_html += f"""
         <tr>
-            <td><strong>{r['partido']}</strong></td>
-            <td>{r['perfil']}</td>
+            <td><strong>{r['partido']}</strong><br><span class="small">{r['racha']}</span></td>
+            <td>{r['perfil']}<br><span class="small">Confianza: <strong>{r['confianza']}</strong></span></td>
             <td class="{clase_estado}">{r['sug_1x2']}</td>
-            <td>{r['goles']}</td>
-            <td>{r['corners']}</td>
-            <td>{r['tarjetas']}</td>
+            <td>{r['goles']}<br><span class="small">{r['goles_sub']} | Ambos marcan: {r['btts']}</span></td>
+            <td>{r['corners']}<br><span class="small">{r['corners_sub']}</span></td>
+            <td>{r['tarjetas']}<br><span class="small">{r['tarjetas_sub']}</span></td>
             <td class="ctx">{r['contexto']}</td>
         </tr>"""
 
@@ -402,6 +453,7 @@ def generar_html(resultados, combinada):
     tr:hover {{ background: #263349; }}
     .highlight {{ color: #4ade80; font-weight: bold; }}
     .warning {{ color: #fbbf24; font-weight: bold; }}
+    .small {{ font-size: 11.5px; color: #94a3b8; }}
     .ctx {{ font-size: 12.5px; color: #cbd5e1; max-width: 320px; line-height: 1.4; }}
     .box {{ margin-top: 24px; background: #1e293b; padding: 16px 20px; border-left: 4px solid #4ade80; border-radius: 6px; }}
     .box h2 {{ margin-top: 0; color: #4ade80; font-size: 18px; }}
@@ -410,14 +462,14 @@ def generar_html(resultados, combinada):
 </head>
 <body>
     <h1>Análisis Estadístico de Jornada</h1>
-    <div class="sub">Generado el {fecha} | Modelo Poisson + Bajas y Árbitro en Vivo (API-Football)</div>
+    <div class="sub">Generado el {fecha} | Modelo Poisson + Rachas + Bajas y Árbitro en Vivo</div>
     <table>
         <thead>
             <tr>
-                <th>Partido</th>
-                <th>Perfil</th>
+                <th>Partido y Racha (Últ. 5)</th>
+                <th>Perfil y Confianza</th>
                 <th>Sugerencia Moderada</th>
-                <th>Goles</th>
+                <th>Goles / BTTS</th>
                 <th>Córners</th>
                 <th>Tarjetas</th>
                 <th>Árbitro y Bajas (Hoy / Mañana)</th>
@@ -463,7 +515,7 @@ def main():
     combinada = [r["pick_combinada"] for r in validos[:4]]
 
     generar_html(resultados, combinada)
-    print("\n[OK] Reporte actualizado con arbitro y bajas en reporte.html\n")
+    print("\n[OK] Reporte actualizado en reporte.html\n")
 
 if __name__ == "__main__":
     main()

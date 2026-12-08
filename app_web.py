@@ -1,6 +1,5 @@
 import os
 import streamlit as st
-import actualizar
 import predecir
 
 st.set_page_config(
@@ -9,28 +8,86 @@ st.set_page_config(
     layout="wide",
 )
 
-# Carga la API Key desde Streamlit Secrets (en la nube) o desde .env (en local)
+st.markdown("""
+<style>
+    .block-container { padding-top: 1.2rem; padding-bottom: 2rem; }
+    .grid-2x2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-top: 6px;
+        margin-bottom: 10px;
+    }
+    .kpi-card {
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 8px 10px;
+    }
+    .kpi-label {
+        font-size: 11px;
+        color: #94a3b8;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+    }
+    .kpi-val {
+        font-size: 15px;
+        font-weight: 700;
+        color: #f8fafc;
+        margin-top: 2px;
+    }
+    .kpi-val-green {
+        font-size: 15px;
+        font-weight: 700;
+        color: #4ade80;
+        margin-top: 2px;
+    }
+    .kpi-sub {
+        font-size: 11px;
+        color: #94a3b8;
+        margin-top: 1px;
+    }
+    .meta-box {
+        font-size: 12.5px;
+        color: #cbd5e1;
+        line-height: 1.45;
+        background: #0f172a;
+        padding: 8px 10px;
+        border-radius: 6px;
+        border-left: 3px solid #38bdf8;
+    }
+    .badge {
+        display: inline-block;
+        padding: 2px 7px;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: bold;
+        background: #0284c7;
+        color: #fff;
+        margin-left: 6px;
+    }
+</style>
+""", unsafe_allow_html=True)
+
 api_key = None
 if "API_FOOTBALL_KEY" in st.secrets:
     api_key = st.secrets["API_FOOTBALL_KEY"]
 else:
     api_key = predecir.cargar_api_key()
 
-st.title("⚽ Predictor Estadístico de Fútbol")
-st.caption("Modelo Poisson + Córners + Tarjetas + Bajas y Árbitro en Vivo")
+st.markdown("### ⚽ Predictor Estadístico de Fútbol")
+st.caption("Modelo Poisson + Rachas (Últ. 5) + Ambos Marcan + Bajas y Árbitro")
 
-# Descarga inicial automática si el servidor en la nube aún no tiene los CSV
 if not os.path.exists("data") or not os.listdir("data"):
-    with st.spinner("Descargando estadísticas iniciales de las 28 ligas..."):
+    with st.spinner("Descargando estadísticas iniciales de las ligas..."):
         exec(open("actualizar.py", encoding="utf-8").read())
 
 with st.sidebar:
     st.header("Opciones")
     if st.button("🔄 Actualizar datos de ligas", use_container_width=True):
-        with st.spinner("Actualizando estadísticas de las ligas..."):
+        with st.spinner("Actualizando estadísticas..."):
             exec(open("actualizar.py", encoding="utf-8").read())
-        st.success("Ligas actualizadas correctamente.")
-    st.info("Compatible con iPhone y Android. Usa 'Agregar a pantalla de inicio' en tu navegador para instalarla como app.")
+        st.success("Ligas actualizadas.")
 
 texto_defecto = ""
 if os.path.exists("partidos.txt"):
@@ -38,9 +95,9 @@ if os.path.exists("partidos.txt"):
         texto_defecto = f.read().strip()
 
 entrada = st.text_area(
-    "Escribe tus partidos (uno por línea):",
+    "Partidos a analizar (uno por línea):",
     value=texto_defecto,
-    height=180,
+    height=150,
     placeholder="Ejemplo:\nArsenal vs Everton\nColo Colo vs U. de Chile\nRiver Plate vs Boca Juniors",
 )
 
@@ -64,20 +121,42 @@ if st.button("🚀 Analizar Jornada", type="primary", use_container_width=True):
         validos = sorted([r for r in resultados if r["pick_combinada"]], key=lambda x: x["prob_max"], reverse=True)
         combinada = [r["pick_combinada"] for r in validos[:4]]
 
-        st.subheader("🎯 Combinada Moderada Sugerida")
+        st.markdown("#### 🎯 Combinada Moderada Sugerida")
         if combinada:
             for c in combinada:
                 st.success(f"• {c}")
         else:
             st.info("Agrega al menos 2 partidos con datos disponibles para armar la combinada.")
 
-        st.subheader("📊 Análisis Detallado por Partido")
+        st.markdown("#### 📊 Análisis por Partido")
         for r in resultados:
             with st.expander(f"{r['partido']} — {r['sug_1x2']}", expanded=True):
-                c1, c2, c3, c4 = st.columns(4)
-                c1.metric("Sugerencia", r["sug_1x2"])
-                c2.metric("Goles", r["goles"])
-                c3.metric("Córners", r["corners"])
-                c4.metric("Tarjetas", r["tarjetas"])
-                st.markdown(f"**Perfil:** {r['perfil']}")
-                st.markdown(r["contexto"], unsafe_allow_html=True)
+                st.markdown(f"""
+                <div class="grid-2x2">
+                    <div class="kpi-card">
+                        <div class="kpi-label">Sugerencia <span class="badge">{r['confianza']}</span></div>
+                        <div class="kpi-val-green">{r['sug_1x2']}</div>
+                        <div class="kpi-sub">Ambos marcan: {r['btts']}</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Goles</div>
+                        <div class="kpi-val">{r['goles']}</div>
+                        <div class="kpi-sub">{r['goles_sub']}</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Córners</div>
+                        <div class="kpi-val">{r['corners']}</div>
+                        <div class="kpi-sub">{r['corners_sub']}</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Tarjetas</div>
+                        <div class="kpi-val">{r['tarjetas']}</div>
+                        <div class="kpi-sub">{r['tarjetas_sub']}</div>
+                    </div>
+                </div>
+                <div class="meta-box">
+                    <strong>Perfil:</strong> {r['perfil']}<br>
+                    <strong>Racha (Últ. 5):</strong> {r['racha']}<br>
+                    {r['contexto']}
+                </div>
+                """, unsafe_allow_html=True)
