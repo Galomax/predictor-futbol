@@ -115,10 +115,77 @@ def obtener_contexto_api(api_key):
 
     return fixtures_map, injuries_map
 
-def obtener_racha_api_equipo(team_id, api_key):
-    """Obtiene los últimos 5 partidos oficiales terminados (todas las competiciones) desde API-Football."""
-    if not team_id or not api_key:
+NOMBRES_BUSQUEDA_API = {
+    "Paris SG": "Paris Saint Germain",
+    "Man United": "Manchester United",
+    "Man City": "Manchester City",
+    "Ath Madrid": "Atletico Madrid",
+    "Ath Bilbao": "Athletic Club",
+    "Sp Lisbon": "Sporting CP",
+    "Nott'm Forest": "Nottingham Forest",
+    "Wolves": "Wolverhampton",
+    "Inter": "Inter",
+    "Milan": "AC Milan",
+}
+
+def resolver_team_id_api(nombre_equipo, api_key):
+    if not nombre_equipo or not api_key:
         return None
+    os.makedirs("data", exist_ok=True)
+    cache_ids_file = os.path.join("data", "cache_team_ids.json")
+    cache_ids = {}
+    if os.path.exists(cache_ids_file):
+        try:
+            with open(cache_ids_file, "r", encoding="utf-8") as f:
+                cache_ids = json.load(f)
+        except Exception:
+            cache_ids = {}
+
+    clave = nombre_equipo.strip().lower()
+    if clave in cache_ids:
+        return cache_ids[clave]
+
+    termino = NOMBRES_BUSQUEDA_API.get(nombre_equipo, nombre_equipo)
+    q = urllib.parse.quote(termino)
+    res = api_football_get(f"teams?search={q}", api_key)
+    if not res or not res.get("response"):
+        return None
+
+    # Priorizar clubes masculinos principales (no femeninos ni juveniles)
+    candidatos = []
+    for item in res["response"]:
+        t = item.get("team", {})
+        t_name = t.get("name", "")
+        if any(x in t_name.lower() for x in ["women", "fem", "u19", "u21", "u23", "ii", " b"]):
+            continue
+        score = difflib.SequenceMatcher(None, termino.lower(), t_name.lower()).ratio()
+        candidatos.append((score, t.get("id")))
+
+    if not candidatos:
+        t = res["response"][0].get("team", {})
+        tid = t.get("id")
+    else:
+        candidatos.sort(key=lambda x: x[0], reverse=True)
+        tid = candidatos[0][1]
+
+    if tid:
+        cache_ids[clave] = tid
+        try:
+            with open(cache_ids_file, "w", encoding="utf-8") as f:
+                json.dump(cache_ids, f, ensure_ascii=False)
+        except Exception:
+            pass
+    return tid
+
+def obtener_racha_api_equipo(team_id, api_key, nombre_equipo=None):
+    """Obtiene los últimos 5 partidos oficiales terminados (todas las competiciones) desde API-Football."""
+    if not api_key:
+        return None
+    if not team_id and nombre_equipo:
+        team_id = resolver_team_id_api(nombre_equipo, api_key)
+    if not team_id:
+        return None
+
     os.makedirs("data", exist_ok=True)
     cache_file = os.path.join("data", "cache_rachas_api.json")
     ahora = datetime.now()
@@ -133,17 +200,21 @@ def obtener_racha_api_equipo(team_id, api_key):
     tid_str = str(team_id)
     if tid_str in cache:
         ts = datetime.fromisoformat(cache[tid_str]["ts"])
-        if (ahora - ts) < timedelta(hours=6):
+        if (ahora - ts) < timedelta(hours=4):
             return cache[tid_str]["racha"]
 
-    res = api_football_get(f"fixtures?team={tid_str}&last=5&status=FT-AET-PEN", api_key)
+    res = api_football_get(f"fixtures?team={tid_str}&last=10", api_key)
     if not res or not res.get("response"):
         return None
 
-    # Ordenar cronológicamente del más antiguo al más reciente
-    partidos = sorted(res["response"], key=lambda x: x.get("fixture", {}).get("timestamp", 0))
+    terminados = [
+        x for x in res["response"]
+        if x.get("fixture", {}).get("status", {}).get("short") in ("FT", "AET", "PEN")
+    ]
+    partidos = sorted(terminados, key=lambda x: x.get("fixture", {}).get("timestamp", 0))[-5:]
+
     seq = []
-    for item in partidos[-5:]:
+    for item in partidos:
         teams = item.get("teams", {})
         goals = item.get("goals", {})
         gh = goals.get("home")
@@ -487,9 +558,11 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_
     racha_l = None
     racha_v = None
     fuente_racha = "Liga"
-    if mejor_match and api_key:
-        racha_l = obtener_racha_api_equipo(mejor_match.get("home_id"), api_key)
-        racha_v = obtener_racha_api_equipo(mejor_match.get("away_id"), api_key)
+    if api_key:
+        hid = mejor_match.get("home_id") if mejor_match else None
+        aid = mejor_match.get("away_id") if mejor_match else None
+        racha_l = obtener_racha_api_equipo(hid, api_key, local)
+        racha_v = obtener_racha_api_equipo(aid, api_key, visita)
         if racha_l and racha_v:
             fuente_racha = "Todas las comp."
 
