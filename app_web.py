@@ -1,7 +1,11 @@
 import os
+import inspect
+import importlib
 import urllib.parse
 import streamlit as st
 import predecir
+
+importlib.reload(predecir)
 
 st.set_page_config(
     page_title="Predictor de Fútbol",
@@ -88,7 +92,7 @@ else:
     api_key = predecir.cargar_api_key()
 
 st.markdown("### ⚽ Predictor Estadístico de Fútbol")
-st.caption("Modelo Poisson + Rachas (Últ. 5) + Ambos Marcan + Bajas y Árbitro")
+st.caption("Modelo Poisson + Rachas Cronológicas + Ambos Marcan + Bajas y Árbitro")
 
 if not os.path.exists("data") or not os.listdir("data"):
     with st.spinner("Descargando estadísticas iniciales de las ligas..."):
@@ -121,6 +125,7 @@ if st.button("🚀 Analizar Jornada", type="primary", use_container_width=True):
         with st.spinner("Calculando probabilidades y consultando bajas/árbitro..."):
             fixtures_map, injuries_map = predecir.obtener_contexto_api(api_key)
             datos = predecir.cargar_datos()
+            acepta_api_key = len(inspect.signature(predecir.predecir_partido).parameters) >= 6
             resultados = []
             for item in lineas:
                 sep = " vs " if " vs " in item.lower() else " - "
@@ -128,7 +133,10 @@ if st.button("🚀 Analizar Jornada", type="primary", use_container_width=True):
                 if idx != -1:
                     eq1 = item[:idx].strip()
                     eq2 = item[idx + len(sep):].strip()
-                    resultados.append(predecir.predecir_partido(datos, eq1, eq2, fixtures_map, injuries_map, api_key))
+                    if acepta_api_key:
+                        resultados.append(predecir.predecir_partido(datos, eq1, eq2, fixtures_map, injuries_map, api_key))
+                    else:
+                        resultados.append(predecir.predecir_partido(datos, eq1, eq2, fixtures_map, injuries_map))
 
         validos = sorted([r for r in resultados if r.get("pick_combinada")], key=lambda x: x.get("prob_max", 0), reverse=True)
         combinada = [r["pick_combinada"] for r in validos[:4]]
@@ -157,7 +165,7 @@ if st.button("🚀 Analizar Jornada", type="primary", use_container_width=True):
             contexto = r.get("contexto", "")
 
             query_google = urllib.parse.quote_plus(partido_txt)
-            url_versus = f"https://www.google.com/search?q={query_google}"
+            url_versus = r.get("url_versus") or f"https://www.google.com/search?q={query_google}"
 
             with st.expander(f"{partido_txt} — {sug_txt}", expanded=True):
                 st.markdown(f"""
