@@ -101,7 +101,7 @@ def obtener_contexto_api(api_key):
                 player_name = item.get("player", {}).get("name", "")
                 reason = item.get("player", {}).get("reason", "Baja")
                 if fid and player_name:
-                    injuries_map.setdefault(fid, []).append(f"{player_name} ({team_name}: {reason})")
+                    injuries_map.setdefault(fid, {}).setdefault(team_name, []).append(player_name)
 
     try:
         with open(cache_file, "w", encoding="utf-8") as f:
@@ -135,13 +135,15 @@ def buscar_contexto_partido(local, visita, fixtures_map, injuries_map):
     lista_bajas = injuries_map.get(fid, [])
 
     if lista_bajas:
-        resumen_bajas = "; ".join(lista_bajas[:5])
-        if len(lista_bajas) > 5:
-            resumen_bajas += f" (+{len(lista_bajas) - 5} más)"
+        partes_bajas = []
+        for eq, jugadores in lista_bajas.items():
+            unicos = list(dict.fromkeys(jugadores))
+            partes_bajas.append(f"<strong>Bajas {eq}:</strong> {', '.join(unicos)}")
+        bloque_bajas = "<br>".join(partes_bajas)
     else:
-        resumen_bajas = "Sin bajas reportadas aún"
+        bloque_bajas = "<strong>Bajas:</strong> Sin bajas reportadas aún"
 
-    return f"<strong>Árbitro:</strong> {arbitro}<br><strong>Bajas:</strong> {resumen_bajas}"
+    return f"<strong>Árbitro:</strong> {arbitro}<br>{bloque_bajas}"
 
 def parse_float(val):
     if val is None:
