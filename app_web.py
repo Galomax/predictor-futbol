@@ -1,4 +1,5 @@
 import os
+import urllib.parse
 import streamlit as st
 import predecir
 
@@ -66,6 +67,17 @@ st.markdown("""
         color: #fff;
         margin-left: 6px;
     }
+    .btn-google {
+        display: inline-block;
+        margin-top: 8px;
+        padding: 6px 12px;
+        background: #38bdf8;
+        color: #0f172a !important;
+        text-decoration: none;
+        border-radius: 6px;
+        font-weight: 700;
+        font-size: 12px;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -118,7 +130,7 @@ if st.button("🚀 Analizar Jornada", type="primary", use_container_width=True):
                     eq2 = item[idx + len(sep):].strip()
                     resultados.append(predecir.predecir_partido(datos, eq1, eq2, fixtures_map, injuries_map))
 
-        validos = sorted([r for r in resultados if r["pick_combinada"]], key=lambda x: x["prob_max"], reverse=True)
+        validos = sorted([r for r in resultados if r.get("pick_combinada")], key=lambda x: x.get("prob_max", 0), reverse=True)
         combinada = [r["pick_combinada"] for r in validos[:4]]
 
         st.markdown("#### 🎯 Combinada Moderada Sugerida")
@@ -130,33 +142,51 @@ if st.button("🚀 Analizar Jornada", type="primary", use_container_width=True):
 
         st.markdown("#### 📊 Análisis por Partido")
         for r in resultados:
-            with st.expander(f"{r['partido']} — {r['sug_1x2']}", expanded=True):
+            partido_txt = r.get("partido", "")
+            sug_txt = r.get("sug_1x2", "No disponible")
+            confianza = r.get("confianza", "-")
+            btts = r.get("btts", "-")
+            goles = r.get("goles", "-")
+            goles_sub = r.get("goles_sub", "")
+            corners = r.get("corners", "-")
+            corners_sub = r.get("corners_sub", "")
+            tarjetas = r.get("tarjetas", "-")
+            tarjetas_sub = r.get("tarjetas_sub", "")
+            perfil = r.get("perfil", "-")
+            racha = r.get("racha", "-")
+            contexto = r.get("contexto", "")
+
+            query_google = urllib.parse.quote_plus(partido_txt)
+            url_versus = f"https://www.google.com/search?q={query_google}"
+
+            with st.expander(f"{partido_txt} — {sug_txt}", expanded=True):
                 st.markdown(f"""
                 <div class="grid-2x2">
                     <div class="kpi-card">
-                        <div class="kpi-label">Sugerencia <span class="badge">{r['confianza']}</span></div>
-                        <div class="kpi-val-green">{r['sug_1x2']}</div>
-                        <div class="kpi-sub">Ambos marcan: {r['btts']}</div>
+                        <div class="kpi-label">Sugerencia <span class="badge">{confianza}</span></div>
+                        <div class="kpi-val-green">{sug_txt}</div>
+                        <div class="kpi-sub">Ambos marcan: {btts}</div>
                     </div>
                     <div class="kpi-card">
                         <div class="kpi-label">Goles</div>
-                        <div class="kpi-val">{r['goles']}</div>
-                        <div class="kpi-sub">{r['goles_sub']}</div>
+                        <div class="kpi-val">{goles}</div>
+                        <div class="kpi-sub">{goles_sub}</div>
                     </div>
                     <div class="kpi-card">
                         <div class="kpi-label">Córners</div>
-                        <div class="kpi-val">{r['corners']}</div>
-                        <div class="kpi-sub">{r['corners_sub']}</div>
+                        <div class="kpi-val">{corners}</div>
+                        <div class="kpi-sub">{corners_sub}</div>
                     </div>
                     <div class="kpi-card">
                         <div class="kpi-label">Tarjetas</div>
-                        <div class="kpi-val">{r['tarjetas']}</div>
-                        <div class="kpi-sub">{r['tarjetas_sub']}</div>
+                        <div class="kpi-val">{tarjetas}</div>
+                        <div class="kpi-sub">{tarjetas_sub}</div>
                     </div>
                 </div>
                 <div class="meta-box">
-                    <strong>Perfil:</strong> {r['perfil']}<br>
-                    <strong>Racha (Últ. 5):</strong> {r['racha']}<br>
-                    {r['contexto']}
+                    <strong>Perfil:</strong> {perfil}<br>
+                    <strong>Racha (Últ. 5):</strong> {racha}<br>
+                    {contexto}<br>
+                    <a class="btn-google" href="{url_versus}" target="_blank" rel="noopener">🔍 Ver partido y tabla en Google</a>
                 </div>
                 """, unsafe_allow_html=True)
