@@ -128,7 +128,7 @@ if st.button("🚀 Analizar Jornada", type="primary", use_container_width=True):
                 if idx != -1:
                     eq1 = item[:idx].strip()
                     eq2 = item[idx + len(sep):].strip()
-                    resultados.append(predecir.predecir_partido(datos, eq1, eq2, fixtures_map, injuries_map))
+                    resultados.append(predecir.predecir_partido(datos, eq1, eq2, fixtures_map, injuries_map, api_key))
 
         validos = sorted([r for r in resultados if r.get("pick_combinada")], key=lambda x: x.get("prob_max", 0), reverse=True)
         combinada = [r["pick_combinada"] for r in validos[:4]]

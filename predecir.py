@@ -6,6 +6,7 @@ import difflib
 import csv
 import json
 import urllib.request
+import urllib.parse
 from datetime import datetime, timedelta
 
 ALIAS_EQUIPOS = {
@@ -82,13 +83,17 @@ def obtener_contexto_api(api_key):
             for item in res_fix["response"]:
                 fix = item.get("fixture", {})
                 teams = item.get("teams", {})
-                h_name = teams.get("home", {}).get("name", "")
-                a_name = teams.get("away", {}).get("name", "")
+                h_obj = teams.get("home", {})
+                a_obj = teams.get("away", {})
+                h_name = h_obj.get("name", "")
+                a_name = a_obj.get("name", "")
                 clave = f"{h_name.lower()}|{a_name.lower()}"
                 fixtures_map[clave] = {
                     "fixture_id": fix.get("id"),
                     "home": h_name,
+                    "home_id": h_obj.get("id"),
                     "away": a_name,
+                    "away_id": a_obj.get("id"),
                     "referee": fix.get("referee") or "Por confirmar",
                     "date": fecha,
                 }
@@ -110,22 +115,78 @@ def obtener_contexto_api(api_key):
 
     return fixtures_map, injuries_map
 
-def buscar_contexto_partido(local, visita, fixtures_map, injuries_map):
-    if not fixtures_map:
-        return "Revisa tu API_FOOTBALL_KEY"
+def obtener_racha_api_equipo(team_id, api_key):
+    """Obtiene los últimos 5 partidos oficiales terminados (todas las competiciones) desde API-Football."""
+    if not team_id or not api_key:
+        return None
+    os.makedirs("data", exist_ok=True)
+    cache_file = os.path.join("data", "cache_rachas_api.json")
+    ahora = datetime.now()
+    cache = {}
+    if os.path.exists(cache_file):
+        try:
+            with open(cache_file, "r", encoding="utf-8") as f:
+                cache = json.load(f)
+        except Exception:
+            cache = {}
 
+    tid_str = str(team_id)
+    if tid_str in cache:
+        ts = datetime.fromisoformat(cache[tid_str]["ts"])
+        if (ahora - ts) < timedelta(hours=6):
+            return cache[tid_str]["racha"]
+
+    res = api_football_get(f"fixtures?team={tid_str}&last=5&status=FT-AET-PEN", api_key)
+    if not res or not res.get("response"):
+        return None
+
+    # Ordenar cronológicamente del más antiguo al más reciente
+    partidos = sorted(res["response"], key=lambda x: x.get("fixture", {}).get("timestamp", 0))
+    seq = []
+    for item in partidos[-5:]:
+        teams = item.get("teams", {})
+        goals = item.get("goals", {})
+        gh = goals.get("home")
+        ga = goals.get("away")
+        if gh is None or ga is None:
+            continue
+        es_local = str(teams.get("home", {}).get("id")) == tid_str
+        gf, gc = (gh, ga) if es_local else (ga, gh)
+        if gf > gc:
+            seq.append("G")
+        elif gf == gc:
+            seq.append("E")
+        else:
+            seq.append("P")
+
+    if not seq:
+        return None
+
+    racha_str = "-".join(seq)
+    cache[tid_str] = {"racha": racha_str, "ts": ahora.isoformat()}
+    try:
+        with open(cache_file, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False)
+    except Exception:
+        pass
+    return racha_str
+
+def buscar_match_api(local, visita, fixtures_map):
+    if not fixtures_map:
+        return None
     l_low = local.lower()
     v_low = visita.lower()
-    mejor_match = None
-
     for clave, info in fixtures_map.items():
         h_api, a_api = clave.split("|", 1)
         sim_h = difflib.SequenceMatcher(None, l_low, h_api).ratio()
         sim_a = difflib.SequenceMatcher(None, v_low, a_api).ratio()
         if (l_low in h_api or h_api in l_low or sim_h >= 0.65) and (v_low in a_api or a_api in v_low or sim_a >= 0.65):
-            mejor_match = info
-            break
+            return info
+    return None
 
+def formatear_contexto_partido(mejor_match, fixtures_map, injuries_map):
+    if not fixtures_map:
+        return "Revisa tu API_FOOTBALL_KEY"
     if not mejor_match:
         return "Sin partido programado hoy/mañana en API"
 
@@ -162,12 +223,24 @@ def parse_int(val):
     except ValueError:
         return None
 
+def parse_fecha(val):
+    if not val:
+        return datetime.min
+    s = str(val).strip()
+    for fmt in ("%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return datetime.min
+
 def cargar_datos():
-    archivos = glob.glob("data/*.csv")
+    archivos = sorted(glob.glob("data/*.csv"))
     if not archivos:
         print("No hay datos en data/. Ejecuta primero: python3 actualizar.py")
         sys.exit(1)
     partidos = []
+    vistos = set()
     for f in archivos:
         liga = os.path.basename(f).replace(".csv", "")
         try:
@@ -178,8 +251,15 @@ def cargar_datos():
                     at = (row.get("AwayTeam") or row.get("Away") or row.get("away_team") or "").strip()
                     hg = parse_int(row.get("FTHG") if row.get("FTHG") is not None else (row.get("HG") if row.get("HG") is not None else row.get("home_goals")))
                     ag = parse_int(row.get("FTAG") if row.get("FTAG") is not None else (row.get("AG") if row.get("AG") is not None else row.get("away_goals")))
+                    fecha_raw = (row.get("Date") or row.get("date") or "").strip()
+                    dt = parse_fecha(fecha_raw)
                     if ht and at and hg is not None and ag is not None:
+                        clave_dup = (dt.strftime("%Y-%m-%d"), ht, at, hg, ag)
+                        if clave_dup in vistos:
+                            continue
+                        vistos.add(clave_dup)
                         partidos.append({
+                            "Fecha": dt,
                             "Liga": liga,
                             "HomeTeam": ht,
                             "AwayTeam": at,
@@ -192,6 +272,8 @@ def cargar_datos():
                         })
         except Exception:
             continue
+    # Ordenamiento cronológico estricto del más antiguo al más reciente
+    partidos.sort(key=lambda x: x["Fecha"])
     return partidos
 
 def buscar_equipo(nombre_buscado, lista_equipos):
@@ -223,7 +305,7 @@ def promedio(valores, defecto):
     validos = [v for v in valores if v is not None]
     return sum(validos) / len(validos) if validos else defecto
 
-def racha_reciente(datos, equipo, n=5):
+def racha_reciente_csv(datos, equipo, n=5):
     ultimos = [p for p in datos if p["HomeTeam"] == equipo or p["AwayTeam"] == equipo][-n:]
     if not ultimos:
         return "Sin historial"
@@ -265,13 +347,15 @@ def metricas_equipo(datos, equipo, es_local=True, n=8):
 def poisson_prob(k, lam):
     return (math.exp(-lam) * (lam ** k)) / math.factorial(k)
 
-def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_map):
+def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_map, api_key=None):
     equipos_unicos = sorted(set([p["HomeTeam"] for p in datos] + [p["AwayTeam"] for p in datos]))
     local = buscar_equipo(eq_local_raw, equipos_unicos)
     visita = buscar_equipo(eq_visita_raw, equipos_unicos)
 
     nombre_mostrar = f"{local or eq_local_raw} vs {visita or eq_visita_raw}"
-    contexto_html = buscar_contexto_partido(local or eq_local_raw, visita or eq_visita_raw, fixtures_map, injuries_map)
+    mejor_match = buscar_match_api(local or eq_local_raw, visita or eq_visita_raw, fixtures_map)
+    contexto_html = formatear_contexto_partido(mejor_match, fixtures_map, injuries_map)
+    url_versus = f"https://www.google.com/search?q={urllib.parse.quote_plus(nombre_mostrar)}"
 
     if not local or not visita:
         faltante = []
@@ -293,6 +377,7 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_
             "tarjetas_sub": "",
             "racha": "-",
             "contexto": contexto_html,
+            "url_versus": url_versus,
             "prob_max": 0.0,
             "pick_combinada": None,
         }
@@ -398,9 +483,22 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_
     else:
         confianza = "Ajustada"
 
-    racha_l = racha_reciente(datos, local, 5)
-    racha_v = racha_reciente(datos, visita, 5)
-    racha_txt = f"{local}: {racha_l} | {visita}: {racha_v}"
+    # Prioriza racha oficial (todas las competiciones) desde API-Football; si no, usa CSV ordenado por fecha
+    racha_l = None
+    racha_v = None
+    fuente_racha = "Liga"
+    if mejor_match and api_key:
+        racha_l = obtener_racha_api_equipo(mejor_match.get("home_id"), api_key)
+        racha_v = obtener_racha_api_equipo(mejor_match.get("away_id"), api_key)
+        if racha_l and racha_v:
+            fuente_racha = "Todas las comp."
+
+    if not racha_l:
+        racha_l = racha_reciente_csv(datos, local, 5)
+    if not racha_v:
+        racha_v = racha_reciente_csv(datos, visita, 5)
+
+    racha_txt = f"{local}: {racha_l} | {visita}: {racha_v} ({fuente_racha})"
 
     return {
         "partido": nombre_mostrar,
@@ -416,6 +514,7 @@ def predecir_partido(datos, eq_local_raw, eq_visita_raw, fixtures_map, injuries_
         "tarjetas_sub": tarjetas_sub,
         "racha": racha_txt,
         "contexto": contexto_html,
+        "url_versus": url_versus,
         "prob_max": mejor_prob,
         "pick_combinada": mejor_pick,
     }
@@ -433,7 +532,7 @@ def generar_html(resultados, combinada):
             <td>{r['goles']}<br><span class="small">{r['goles_sub']} | Ambos marcan: {r['btts']}</span></td>
             <td>{r['corners']}<br><span class="small">{r['corners_sub']}</span></td>
             <td>{r['tarjetas']}<br><span class="small">{r['tarjetas_sub']}</span></td>
-            <td class="ctx">{r['contexto']}</td>
+            <td class="ctx">{r['contexto']}<br><a class="btn-google" href="{r['url_versus']}" target="_blank" rel="noopener">🔍 Ver partido y tabla en Google</a></td>
         </tr>"""
 
     items_comb = "".join(f"<li>{c}</li>" for c in combinada) if combinada else "<li>Agrega al menos 2 partidos válidos.</li>"
@@ -454,7 +553,9 @@ def generar_html(resultados, combinada):
     .highlight {{ color: #4ade80; font-weight: bold; }}
     .warning {{ color: #fbbf24; font-weight: bold; }}
     .small {{ font-size: 11.5px; color: #94a3b8; }}
-    .ctx {{ font-size: 12.5px; color: #cbd5e1; max-width: 320px; line-height: 1.4; }}
+    .ctx {{ font-size: 12.5px; color: #cbd5e1; max-width: 340px; line-height: 1.45; }}
+    .btn-google {{ display: inline-block; margin-top: 7px; padding: 5px 10px; background: #38bdf8; color: #0f172a; text-decoration: none; border-radius: 5px; font-weight: bold; font-size: 12px; }}
+    .btn-google:hover {{ background: #7dd3fc; }}
     .box {{ margin-top: 24px; background: #1e293b; padding: 16px 20px; border-left: 4px solid #4ade80; border-radius: 6px; }}
     .box h2 {{ margin-top: 0; color: #4ade80; font-size: 18px; }}
     li {{ margin-bottom: 6px; }}
@@ -462,7 +563,7 @@ def generar_html(resultados, combinada):
 </head>
 <body>
     <h1>Análisis Estadístico de Jornada</h1>
-    <div class="sub">Generado el {fecha} | Modelo Poisson + Rachas + Bajas y Árbitro en Vivo</div>
+    <div class="sub">Generado el {fecha} | Modelo Poisson + Rachas Cronológicas + Bajas y Árbitro</div>
     <table>
         <thead>
             <tr>
@@ -472,7 +573,7 @@ def generar_html(resultados, combinada):
                 <th>Goles / BTTS</th>
                 <th>Córners</th>
                 <th>Tarjetas</th>
-                <th>Árbitro y Bajas (Hoy / Mañana)</th>
+                <th>Árbitro, Bajas y Enlace</th>
             </tr>
         </thead>
         <tbody>{filas_html}
@@ -509,7 +610,7 @@ def main():
         if idx != -1:
             eq1 = item[:idx].strip()
             eq2 = item[idx + len(sep):].strip()
-            resultados.append(predecir_partido(datos, eq1, eq2, fixtures_map, injuries_map))
+            resultados.append(predecir_partido(datos, eq1, eq2, fixtures_map, injuries_map, api_key))
 
     validos = sorted([r for r in resultados if r["pick_combinada"]], key=lambda x: x["prob_max"], reverse=True)
     combinada = [r["pick_combinada"] for r in validos[:4]]
