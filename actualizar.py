@@ -98,3 +98,7 @@ for codigo, (nombre, url) in FUENTES_GITHUB.items():
         print(f"[AVISO] Error de red en {nombre} ({codigo})")
 
 print("\nActualización completada.")
+
+import urllib.request, os
+os.makedirs("data", exist_ok=True)
+urllib.request.urlretrieve("https://www.football-data.co.uk/new/CHL.csv", "data/CHL.csv")
